@@ -47,13 +47,72 @@ function sample() {
     mk('Call mom', '📞', COLORS[7], null, 15, 'none', null)
   ];
 }
+/* ---------- loading and saving ---------- */
+// localStorage can refuse a write (full quota, private mode, storage turned off). That used to be
+// swallowed, so a day of planning could disappear without a word. Every failure is now kept in
+// saveError, shown in Settings and warned about the first time it happens.
+const BROKEN_KEY = 'daybloom.unreadable';
+let saveError = null, loadError = null, brokenCopy = null;
+const saveReason = e => {
+  const name = e && e.name;
+  if (name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED' || (e && e.code === 22)) return 'storage on this device is full';
+  if (name === 'SecurityError') return 'this browser is blocking local storage';
+  return 'this browser refused to write to local storage';
+};
+const freshState = () => ({ tasks: sample(), settings: { theme: 'system', accent: '#5f7cff', h24: false, mon: true }, templates: [], focus: {}, fired: {} });
 function load() {
-  try { const x = JSON.parse(localStorage.getItem(KEY)); if (x && x.tasks) { x.settings = Object.assign({ theme: 'system', accent: '#5f7cff', h24: false, mon: true }, x.settings); x.focus = x.focus || {}; x.fired = x.fired || {}; x.templates = x.templates || []; return x; } } catch (e) {}
-  return { tasks: sample(), settings: { theme: 'system', accent: '#5f7cff', h24: false, mon: true }, templates: [], focus: {}, fired: {} };
+  let raw;
+  try { raw = localStorage.getItem(KEY); } catch (e) { loadError = saveReason(e); return freshState(); }
+  if (!raw) return freshState();
+  try {
+    const x = JSON.parse(raw);
+    if (x && x.tasks) {
+      x.settings = Object.assign({ theme: 'system', accent: '#5f7cff', h24: false, mon: true }, x.settings);
+      x.focus = x.focus || {}; x.fired = x.fired || {}; x.templates = x.templates || [];
+      return x;
+    }
+    loadError = 'the saved data was not a Daybloom plan';
+  } catch (e) { loadError = 'the saved data is not readable JSON'; }
+  // keep the copy the app can't read, so the first save can't overwrite the only version of it
+  brokenCopy = raw;
+  try { localStorage.setItem(BROKEN_KEY, raw); } catch (e) {}
+  return freshState();
 }
 let S = load();
 let nativeT, streakMemo = null;
-const save = () => { streakMemo = null; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} clearTimeout(nativeT); nativeT = setTimeout(scheduleNative, 800); };
+const save = () => {
+  streakMemo = null;
+  try { localStorage.setItem(KEY, JSON.stringify(S)); saveError = null; }
+  catch (e) {
+    const first = !saveError;
+    saveError = saveReason(e);
+    if (first) {
+      if (drawerMode === 'settings') renderDrawer(); else toast('Changes are not being saved — open Settings › Data');
+    }
+  }
+  clearTimeout(nativeT); nativeT = setTimeout(scheduleNative, 800);
+};
+function saveStatusHTML() {
+  const cap = s => s[0].toUpperCase() + s.slice(1);
+  let h = '';
+  if (saveError) h += `<div class="save-alert"><b>⚠️ Changes aren’t being saved</b><p>${esc(cap(saveError))}. What is on screen is still here — export a backup now so it isn’t lost.</p><button class="set-link" data-act="retrySave">Try saving again</button></div>`;
+  if (loadError) h += `<div class="save-alert"><b>⚠️ Your saved plan couldn’t be read</b><p>${esc(cap(loadError))}. Daybloom opened the sample plan instead and kept the unreadable copy on this device.</p>${brokenCopy ? '<button class="set-link" data-act="saveBroken">Save a copy of the unreadable data</button>' : ''}</div>`;
+  return h;
+}
+async function saveText(name, text) {
+  const fsP = plug('Filesystem'), shP = plug('Share');
+  try {
+    if (fsP && shP) {
+      const r = await fsP.writeFile({ path: name, data: text, directory: 'CACHE', encoding: 'utf8' });
+      await shP.share({ title: name, files: [r.uri], dialogTitle: 'Save a copy of the data' });
+    } else {
+      const blob = new Blob([text], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+      URL.revokeObjectURL(a.href);
+    }
+    toast('Copy saved ✅');
+  } catch (e) { toast('Could not save that copy'); }
+}
 let view = 'day', cur = todayStr(), monthCur = cur.slice(0, 8) + '01', needScroll = true;
 let animate = true, navDir = 0, drawerMode = null, deferredInstall = null, searchQ = '';
 const byId = id => S.tasks.find(t => t.id === id);
@@ -182,6 +241,7 @@ function renderDrawer() {
       </div>
       <p class="sec-label">Data</p>
       <div class="set-group">
+        ${saveStatusHTML()}
         <button class="set-link" data-act="export">Export backup</button>
         <button class="set-link" data-act="import">Import backup</button>
         <button class="set-link" data-act="autoBackup">Back up now</button>
@@ -639,6 +699,13 @@ document.addEventListener('click', e => {
       break;
     case 'export': exportBackup(); break;
     case 'import': $('#importFile').click(); break;
+    case 'retrySave': {
+      try { localStorage.setItem(KEY, JSON.stringify(S)); saveError = null; toast('Saved ✅'); }
+      catch (e) { saveError = saveReason(e); toast('Still can’t save: ' + saveError); }
+      if (drawerMode === 'settings') renderDrawer();
+      break;
+    }
+    case 'saveBroken': saveText(`daybloom-unreadable-${todayStr()}.json`, brokenCopy || ''); break;
     case 'reset': {
       const snap = stateSnapshot();
       S = { tasks: sample(), settings: S.settings, templates: S.templates || [], lastBackup: S.lastBackup, autoBackupAt: S.autoBackupAt, focus: {}, fired: {} };
