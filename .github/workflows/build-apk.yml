@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -35,3 +38,44 @@ jobs:
         with:
           name: daybloom-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+      # Every push publishes the installable APK on a versioned GitHub Release, so people get a
+      # permanent download link instead of a CI artifact that expires after 90 days.
+      - name: Publish the release for this version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          TAG="v$VERSION"
+          ASSET="daybloom-$VERSION-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$ASSET"
+          sha256sum "$ASSET" | tee "$ASSET.sha256"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG is already published — leaving its download alone."
+            exit 0
+          fi
+
+          cat > RELEASE_NOTES.md <<EOF
+          ## Install on Android
+
+          1. Download **$ASSET** below and open it on your phone.
+          2. If Android asks, allow your browser or Files app to install unknown apps.
+          3. Open Daybloom, and use **Install app** or add it to your home screen.
+
+          The \`.sha256\` file below holds the checksum, if you want to verify the download.
+
+          This build is debug-signed, so it updates only over another build published here.
+          If you already sideloaded an APK you built yourself, uninstall that copy once
+          (Settings → Apps → Daybloom → Uninstall) before installing this one. Export a
+          backup from Settings → Data first, because uninstalling clears the app's storage.
+
+          Daybloom keeps everything on your device: no account, no ads, no tracking.
+          EOF
+
+          gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
+            --target "$GITHUB_SHA" \
+            --title "Daybloom $VERSION" \
+            --notes-file RELEASE_NOTES.md \
+            --latest
